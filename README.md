@@ -14,9 +14,9 @@
 
 <br>
 
-# 👀 WorkBuddy 多账号切换与项目任务数据共享（WorkBuddySwitch）
+# 👀 WorkBuddySwitch
 
-WorkBuddy 桌面版本身没有多账号能力。本工具通过切换 `auth` 登录态目录，配合改写数据库里的 `user_id`，让你在一台机器上**在多个 WorkBuddy 账号之间一键切换**，并且默认让**项目与任务数据在所有账号之间共用**。
+WorkBuddySwitch 是一款 WorkBuddy 辅助工具，它可以实现 WorkBuddy 多账号一键登录切换，也可以实现多账号本地项目任务数据共享（方便手机版WorkBuddy继续执行相同任务）。WorkBuddy 桌面版本身没有多账号能力。本工具通过切换 `auth` 登录态目录，配合改写数据库里的 `user_id`，让你在一台机器上**在多个 WorkBuddy 账号之间一键切换**，并且默认让**项目与任务数据在所有账号之间共用**。
 
 - 免重复登录：切号只换 `auth` 目录指向，秒级完成
 - 数据不割裂：默认把会话/项目的 `user_id` 统一成当前账号，切谁都能看到同一份数据
