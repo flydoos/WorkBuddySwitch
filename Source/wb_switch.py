@@ -461,7 +461,50 @@ def valid_name(name):
 
 
 # ---------------- 备份当前 auth 为新账号 ----------------
-def backup_current_auth(wb_home, new_name):
+def sync_accounts_config(cfg, verbose=False):
+    """
+    把磁盘上实际存在的 auth-* 同步进 cfg["accounts"]，并立即落盘。
+
+    以前只在 main() 启动时同步一次，导致“新建账号后 config.json 里没有对应条目”，
+    必须按 r 刷新或重启程序才出现。现在改成：任何会改变账号集合的动作之后都调用，
+    保证 config.json 与实际目录始终一致。
+
+    返回 (added, removed)：本次新增 / 清理掉的名称列表（调用方可据此提示）。
+    已存在的条目只做补齐、绝不覆盖用户手填的 codebuddy_api_key。
+    """
+    wb_home = cfg.get("workbuddy_home")
+    accs_cfg = cfg.setdefault("accounts", {})
+    if not isinstance(accs_cfg, dict):
+        accs_cfg = {}
+        cfg["accounts"] = accs_cfg
+
+    found = scan_auth_accounts(wb_home) if wb_home else []
+    names = [a["name"] for a in found]
+
+    added, removed = [], []
+    # 新增：磁盘有、配置没有
+    for n in names:
+        if n not in accs_cfg:
+            accs_cfg[n] = {"codebuddy_api_key": ""}
+            added.append(n)
+    # 清理：配置有、磁盘已无对应目录（用户手动删了 auth-*）
+    for n in list(accs_cfg.keys()):
+        if n not in names and isinstance(accs_cfg.get(n), dict):
+            accs_cfg.pop(n, None)
+            removed.append(n)
+
+    if added or removed:
+        save_config(cfg)
+        if verbose:
+            if added:
+                print(f"[OK] 已同步账号配置，新增 {len(added)} 项: {', '.join(added)}")
+            if removed:
+                print(f"[信息] 已清理失效账号配置 {len(removed)} 项: {', '.join(removed)}")
+            print(f"      配置文件: {CONFIG_PATH}")
+    return added, removed
+
+
+def backup_current_auth(wb_home, new_name, cfg=None):
     if not valid_name(new_name):
         print("[错误] 名称非法：只能用英文/数字/下划线/短横，不能含中文或空格")
         return False
@@ -477,10 +520,14 @@ def backup_current_auth(wb_home, new_name):
         shutil.copytree(src, dst)
         print(f"[OK] 已备份当前账号 -> auth-{new_name}")
         print("     提示：请用目标账号重新登录一次，使该目录写入正确的 uid")
-        return True
     except Exception as e:
         print(f"[错误] 备份失败: {e}")
         return False
+    # 建好目录立刻同步进 config.json，不必等按 r / 重启
+    if cfg is not None:
+        sync_accounts_config(cfg, verbose=True)
+        print(f"     下一步：可在 config.json 的 accounts.{new_name} 里填 codebuddy_api_key")
+    return True
 
 
 # ---------------- DB: 找含 user_id 的表 ----------------
@@ -701,7 +748,8 @@ def menu(cfg):
                 show_help()          # 修复：显示帮助后暂停，不再一闪而过
                 pause()
             elif sel == "2":
-                do_backup_current(wb_home)
+                do_backup_current(wb_home, cfg)
+                sync_accounts_config(cfg, verbose=True)
                 accounts = scan_auth_accounts(wb_home)
                 current_uid = read_current_auth_uid(wb_home)
                 pause()
@@ -738,9 +786,13 @@ def menu(cfg):
         elif sel == "s":
             toggle_share_data(cfg)
         elif sel == "r":
+            sync_accounts_config(cfg, verbose=True)
             accounts = scan_auth_accounts(wb_home); current_uid = read_current_auth_uid(wb_home)
+            print(f"[OK] 已刷新，共 {len(accounts)} 个账号")
         elif sel == "b":
-            do_backup_current(wb_home)
+            do_backup_current(wb_home, cfg)
+            # 重新扫描 + 同步配置，新账号立刻出现在列表与 config.json
+            sync_accounts_config(cfg, verbose=True)
             accounts = scan_auth_accounts(wb_home); current_uid = read_current_auth_uid(wb_home)
             pause()
         else:
@@ -780,14 +832,14 @@ def toggle_share_data(cfg):
         print("  切号时只换 auth 登录态，不改动数据库")
         print("  => 各账号的项目与任务各自独立")
     pause()
-def do_backup_current(wb_home):
+def do_backup_current(wb_home, cfg=None):
     print("\n-- 把当前 auth 备份为新账号 --")
     print("名称只能用：英文 / 数字 / 下划线 / 短横（不可中文、空格）")
     name = input("新账号名称(即 auth-<名称>): ").strip()
     if not name:
         print("已取消")
         return
-    if backup_current_auth(wb_home, name):
+    if backup_current_auth(wb_home, name, cfg=cfg):
         print("     下一步：用目标账号在 WorkBuddy 登录一次，让该目录写入正确 uid")
 
 
@@ -913,10 +965,8 @@ def main():
         raise SystemExit(1)
     cfg = load_or_init_config()
     wb_home = cfg["workbuddy_home"]
-    accs_cfg = cfg.setdefault("accounts", {})
-    for a in scan_auth_accounts(wb_home):
-        accs_cfg.setdefault(a["name"], {"codebuddy_api_key": ""})
-    save_config(cfg)
+    # 启动时同步一次：补齐新增的 auth-*，并清掉已删除目录留下的失效条目
+    sync_accounts_config(cfg)
     try:
         menu(cfg)
     except KeyboardInterrupt:
