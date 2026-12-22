@@ -221,3 +221,5 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+/Images/Logo_1024.png
+/Source/.pybuild

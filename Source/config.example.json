@@ -1,0 +1,20 @@
+{
+  "share_project_data": true,
+  "_comment_share_project_data": "true=项目与任务数据所有账号共用(改写user_id); false=仅切auth,各账号数据独立。菜单按 s 可随时切换, 默认 true",
+
+  "workbuddy_home": "%userprofile%\\.workbuddy",
+  "workbuddy_exe": "%userprofile%\\AppData\\Local\\Programs\\WorkBuddy\\WorkBuddy.exe",
+  "db_name": "workbuddy.db",
+
+  "backup_db_before_write": true,
+  "backup_keep": 2,
+
+  "tables_to_rewrite": ["sessions", "spaces"],
+  "auto_detect_tables": true,
+
+  "_comment_accounts": "accounts 由程序自动扫描 auth-* 生成, 无需手改; 只需给对应账号填 codebuddy_api_key, 留空则不设置环境变量",
+  "accounts": {
+    "alice": { "codebuddy_api_key": "" },
+    "bob": { "codebuddy_api_key": "" }
+  }
+}
