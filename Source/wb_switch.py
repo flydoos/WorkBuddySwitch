@@ -284,6 +284,50 @@ def read_current_auth_uid(wb_home):
     return read_auth_info(target).get("uid")
 
 
+def current_auth_name(wb_home):
+    """返回当前 auth 指向的账号名（auth-<name> 去掉前缀）；不是链接则 ''"""
+    tgt = current_auth_target(wb_home)
+    if not tgt:
+        return ""
+    # 纯字符串处理，不用 os.path.basename：
+    # realpath 在 Windows 可能返回 \\?\D:\... 长路径前缀，basename 偶发异常
+    t = tgt.replace("/", "\\").rstrip("\\")
+    base = t.split("\\")[-1] if t else ""
+    return base[len("auth-"):] if base.startswith("auth-") else base
+
+
+def _is_real_auth_dir(wb_home):
+    """auth 是不是真实目录（不是链接）且里面有内容 —— 首次运行的原始状态"""
+    p = os.path.join(wb_home, "auth")
+    try:
+        if _auth_link_state(p) != "realdir":
+            return False
+        return bool([e for e in os.listdir(p) if not e.startswith(".")])
+    except Exception:
+        return False
+
+
+def current_account_mark(wb_home, accounts):
+    """
+    判断账号列表里哪一项该打 '*'（正在使用）。
+    优先按链接目标目录名比对；链接读不出时退回按 uid 比对。
+    返回命中账号的 name，没有命中返回 ''。
+    """
+    name = current_auth_name(wb_home)
+    if name:
+        for a in accounts:
+            if a.get("name") == name:
+                return name
+        return name          # 链接指向的目录已不在列表里，仍按名字认
+    # 链接读不出（权限/异常）时退回 uid 比对
+    uid = read_current_auth_uid(wb_home)
+    if uid:
+        for a in accounts:
+            if a.get("uid") and a["uid"] == uid:
+                return a["name"]
+    return ""
+
+
 # ---------------- 进程管理 ----------------
 def kill_workbuddy():
     for img in ("WorkBuddy-app.exe", "WorkBuddy.exe"):
@@ -722,13 +766,18 @@ def menu(cfg):
         print("=" * 60)
         print(f"            {APP_NAME}  多账号切换")
         print("=" * 60)
-        cur_link = os.path.join(wb_home, "auth")
-        tgt = ""
-        try:
-            tgt = os.readlink(cur_link) if os.path.islink(cur_link) else ""
-        except Exception:
-            pass
-        print(f" 当前 auth -> {os.path.basename(tgt) if tgt else '(默认/未知)'}")
+        # 注意：不能用 os.path.islink + os.readlink 判断。
+        # mklink /j 建的目录联接在 Python<=3.10 下 islink() 返回 False，
+        # 会一直走到 '(默认/未知)' 分支 —— 这就是“明明切了号却总显示未知”的原因。
+        cur_name = current_auth_name(wb_home)
+        st = _auth_link_state(os.path.join(wb_home, "auth"))
+        if cur_name:
+            shown = cur_name
+        elif st == "none":
+            shown = "(未链接·当前为真实目录)" if _is_real_auth_dir(wb_home) else "(无·尚未切换)"
+        else:
+            shown = "(链接目标异常)"
+        print(f" 当前 auth -> {shown}")
         print(f" 当前 uid  -> {current_uid or '未知'}")
         mode = "开启（项目/任务数据所有账号共用）" if cfg.get("share_project_data", True) \
             else "关闭（仅切 auth，各账号数据独立）"
@@ -765,9 +814,10 @@ def menu(cfg):
         print("  账号列表：")
         idx_map = []
         i = 0
+        cur_name = current_account_mark(wb_home, accounts)
         for a in accounts:
             i += 1
-            mark = " *" if (a.get("uid") and a["uid"] == current_uid) else "  "
+            mark = " *" if a.get("name") == cur_name else "  "
             print(f" {mark}{i}) {acct_label(a)}")
             idx_map.append(a)
         print("-" * 60)
