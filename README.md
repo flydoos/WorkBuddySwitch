@@ -11,7 +11,7 @@
 <p align="center">
 	<img src="https://cdn.jsdelivr.net/gh/flydoos/WorkBuddySwitch/Images/ClickStar.png"/>
 </p>
-
+ 
 <br>
 
 # 👀 WorkBuddySwitch
