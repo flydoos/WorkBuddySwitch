@@ -17,6 +17,8 @@ WorkBuddy 多账号切换工具
        - 查看操作说明
        - 把“当前 auth”一键备份成新的 auth-<name>（name 仅限英文数字）
   4. 账号身份展示：用 uin + uid 识别（nickname 加密无法解）
+  5. 删除备份账号：永久删除 auth-<name> 并同步清理 config.json，
+     当前正在使用的账号禁止删除（避免 auth 断链、登录态失效）
 
 配置：config.json 与 exe 同目录，首次运行自动生成。
       用户只需在其中填 codebuddy_api_key（可留空=不执行 setx）。
@@ -574,6 +576,138 @@ def backup_current_auth(wb_home, new_name, cfg=None):
     return True
 
 
+# ---------------- 删除备份账号 ----------------
+def _default_delete_confirm(name, target):
+    """默认二次确认：必须原样输入账号名才继续，比 yes 更防手滑"""
+    try:
+        s = input(f"  确认删除请输入账号名 [{name}]（其它任意输入取消）: ").strip()
+    except Exception:
+        return False
+    return s == name
+
+
+def delete_backup_account(wb_home, name, cfg=None, confirm_cb=None):
+    """
+    永久删除一个备份账号目录 auth-<name>，并同步清理 config.json 里的 accounts.<name>。
+
+    返回 (ok, reason)：ok=False 时 reason 是可直接打印给用户看的中止原因。
+
+    安全边界（对应本文件里 _is_junction / _auth_link_state 的既有教训）：
+      1. 名称必须 valid_name()，且拼出的路径必须正好是 wb_home\\auth-<name>（防目录穿越）
+      2. 拒绝删除当前 auth 正在使用的账号：删了会让 auth 变成断链、登录态当场失效
+      3. 只有 realdir 才允许递归删；目录自身是 junction/链接时绝不递归删目标真实数据
+      4. rmdir 带重试，删完复查目录确实消失才算成功；失败绝不改 config.json
+      5. 不结束 WorkBuddy 进程（删的是非当前账号，其目录不会被占用）；
+         仅当删除因占用失败时提示用户手动退出后重试
+    confirm_cb(name, target) -> bool 可注入，便于自动化测试绕过 input()。
+    """
+    if not valid_name(name):
+        return False, "名称非法：只能用英文/数字/下划线/短横，不能含中文或空格"
+
+    expect = os.path.normcase(os.path.normpath(os.path.join(wb_home, f"auth-{name}")))
+    target = os.path.join(wb_home, f"auth-{name}")
+    if os.path.normcase(os.path.normpath(target)) != expect:
+        return False, "路径校验失败，拒绝删除"
+    if not _path_exists(target):
+        return False, f"账号目录不存在: {target}"
+
+    # 当前账号保护：菜单打 '*' 用的口径(current_account_mark) + 链接目标路径双重判断
+    found = scan_auth_accounts(wb_home)
+    cur_name = current_account_mark(wb_home, found)
+    cur_tgt = current_auth_target(wb_home)
+    is_current = (cur_name == name) or (
+        bool(cur_tgt) and os.path.normcase(os.path.normpath(cur_tgt)) == expect
+    )
+    if is_current:
+        if len(found) <= 1:
+            return False, ("这是唯一且正在使用的账号，禁止删除（删除后需重新登录）。"
+                           "如确需清空，请先在 WorkBuddy 里退出登录并手动处理目录。")
+        return False, ("该账号是当前正在使用的账号，禁止删除：删掉会让 auth 链接断开、登录态失效。"
+                       "请先切换到其它账号，再回来删除。")
+
+    info = read_auth_info(target)
+    state = _auth_link_state(target)
+    # 只有真实目录才允许递归删除，绝不顺着链接删到别处的真实数据（确认前就拦截）
+    if state != "realdir":
+        _state_name = {"junction": "目录联接", "filelink": "文件软链接",
+                       "realfile": "文件"}.get(state, state)
+        return False, (f"auth-{name} 不是真实目录（{_state_name}），"
+                       "为防止误删链接目标里的真实数据已拒绝删除；请手动检查该目录后再处理")
+
+    print(f"\n-- 删除备份账号: {name} --")
+    print(f"  目录: {target}")
+    print(f"  uin : {info.get('uin') or '-'}")
+    print(f"  uid : {info.get('uid') or '无uid(未登录)'}")
+    try:
+        items = [e for e in os.listdir(target) if not e.startswith(".")]
+        print(f"  内容: {len(items)} 项")
+    except Exception:
+        pass
+    print("  [警告] 此操作永久删除该目录，不可恢复！")
+
+    cb = confirm_cb or _default_delete_confirm
+    if not cb(name, target):
+        return False, "已取消，未做任何改动"
+
+    ok, last_err = False, ""
+    retries, delay = 6, 1.0
+    for i in range(retries):
+        r = run(f'rmdir /s /q "{target}"', capture_output=True, text=True)
+        if not _path_exists(target) and not os.path.isdir(target):
+            ok = True
+            break
+        last_err = (r.stderr or r.stdout or "").strip()
+        if i < retries - 1:
+            time.sleep(delay)
+    if not ok:
+        return False, (f"删除失败（目录可能被占用）。系统提示: {_zh_err(last_err)}"
+                       "\n       建议：完全退出 WorkBuddy（含托盘）和相关安全软件后重试；"
+                       "config.json 未做任何改动")
+
+    print(f"[OK] 已永久删除账号目录: auth-{name}")
+    # 目录已删，立刻同步配置（会清掉 accounts.<name> 及其 codebuddy_api_key）
+    if cfg is not None:
+        _, removed = sync_accounts_config(cfg, verbose=False)
+        accs = cfg.get("accounts")
+        if isinstance(accs, dict) and name in accs:   # 兜底：极端情况下强制清残留
+            accs.pop(name, None)
+            save_config(cfg)
+            removed.append(name)
+        if name in removed:
+            print(f"[OK] 已同步清理 config.json 中的 accounts.{name}")
+    return True, "删除成功"
+
+
+def do_delete_account(wb_home, cfg, accounts):
+    """菜单 d) 交互层：选账号 -> 二次确认 -> 删除。返回是否删除成功"""
+    if not accounts:
+        print("\n[信息] 当前没有可删除的备份账号")
+        return False
+    print("\n-- 删除备份账号 --")
+    print("输入要删除的账号【编号】或【账号名】，直接回车取消")
+    try:
+        sel = input("请选择: ").strip()
+    except Exception:
+        return False
+    if not sel:
+        print("已取消")
+        return False
+    name = ""
+    if sel.isdigit():
+        n = int(sel)
+        if 1 <= n <= len(accounts):
+            name = accounts[n - 1]["name"]
+        else:
+            print("[错误] 编号超出范围")
+            return False
+    else:
+        name = sel
+    ok, reason = delete_backup_account(wb_home, name, cfg=cfg)
+    if not ok:
+        print(f"[中止] {reason}")
+    return ok
+
+
 # ---------------- DB: 找含 user_id 的表 ----------------
 def detect_user_id_tables(db_path):
     """返回所有含 user_id 列的表名"""
@@ -823,6 +957,7 @@ def menu(cfg):
         print("-" * 60)
         print("  s) %s" % share_mode_label(cfg))
         print("  b) 把【当前 auth】备份为新账号 auth-<名称>")
+        print("  d) 删除备份账号（永久删除，不可恢复）")
         print("  h) 操作说明")
         print("  r) 重新扫描")
         print("  0) 退出")
@@ -842,6 +977,12 @@ def menu(cfg):
         elif sel == "b":
             do_backup_current(wb_home, cfg)
             # 重新扫描 + 同步配置，新账号立刻出现在列表与 config.json
+            sync_accounts_config(cfg, verbose=True)
+            accounts = scan_auth_accounts(wb_home); current_uid = read_current_auth_uid(wb_home)
+            pause()
+        elif sel == "d":
+            do_delete_account(wb_home, cfg, accounts)
+            # 与 b 分支一致：同步配置、刷新列表，菜单编号立刻连续、无残留
             sync_accounts_config(cfg, verbose=True)
             accounts = scan_auth_accounts(wb_home); current_uid = read_current_auth_uid(wb_home)
             pause()
@@ -959,11 +1100,25 @@ def show_help():
 【名称规则】
  auth-<名称> 的名称只能用 英文/数字/下划线/短横，不能中文/空格。
 
-    print("【数据共享开关】")
-    print(" 菜单按 s 切换，默认开启：")
-    print("   开 = 项目与任务数据所有账号共用（改写 user_id）")
-    print("   关 = 只切 auth 登录态，各账号数据各自独立")
-    print("")
+【如何删除一个账号】
+ 菜单按 d，输入账号编号或账号名，再原样输入一次账号名确认，
+ 程序会永久删除 %userprofile%\.workbuddy\auth-<名称> 目录，
+ 并自动清理 config.json 里 accounts.<名称>（含 codebuddy_api_key）。
+ 注意：
+   - 删除不可恢复，确认前会列出目录路径、uin/uid 和目录内项目数
+   - 当前正在使用的账号（列表里带 * 的）禁止删除，请先切换到别的账号
+   - 仅剩一个账号时同样禁止删除（删掉就得重新登录）
+   - 账号目录若不是真实目录（是链接）会拒绝删除，避免误删链接目标数据
+
+【数据共享开关】
+ 菜单按 s 切换，默认开启：
+   开 = 项目与任务数据所有账号共用（改写 user_id）
+   关 = 只切 auth 登录态，各账号数据各自独立
+
+【菜单其它项】
+ r = 重新扫描 auth-* 目录并同步 config.json（手动增删目录后按一下）
+ h = 显示本说明
+
 【API Key】
  这个 API Key 是供 CodeBuddy 使用的（环境变量 CODEBUDDY_API_KEY）。
  打开 config.json，在 accounts 里给对应账号填：
